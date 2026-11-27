@@ -1,0 +1,125 @@
+---
+title: "Arbeidskrav 7 (statistisk Inferens"
+format: html
+editor: visual
+ embed-resources: true
+execute:
+  warning: false
+  message: false
+---
+
+# Klargjør data
+## Aktiver nødvendige pakker
+```{r}
+library(tidyverse)
+library(lme4)
+library(brms)
+library(bayesplot)
+library(ggplot2)
+```
+
+```{r}
+strengthvolume <- `strengthvolume_1_` %>% 
+  filter(
+    include == "incl",          
+    exercise == "legpress",     
+    time %in% c("pre", "post")  
+  ) %>%
+  select(participant, sets, time, load) %>%
+  pivot_wider(names_from = time, values_from = load) %>%
+  mutate(
+    sets = factor(sets, levels = c("single", "multiple")) 
+  ) %>%
+  drop_na(pre, post)
+```
+
+# Frekventistisk analyse
+
+```{r}
+# Lineær blandet modell (ANCOVA-oppsett justert for pre-verdi)
+frek_modell <- lmer(post ~ pre + sets + (1 | participant), data = strengthvolume)
+
+# Se estimat for forskjellen mellom 3 sett (multiple) og 1 sett (single)
+summary(frek_modell)
+
+# Regn ut 95 % konfidensintervall for denne forskjellen
+confint(frek_modell, parm = "setsmultiple", method = "Wald")
+```
+# Bayesiansk analyse
+
+```{r}
+# Regn ut endring (post - pre) og forskjellen mellom 3 sett og 1 sett per deltaker, kall det nye datasettet "df_diff"
+df_diff <- strengthvolume %>%
+  mutate(endring = post - pre) %>%
+  select(participant, sets, endring) %>%
+  pivot_wider(names_from = sets, values_from = endring) %>%
+  mutate(diff = multiple - single) %>%
+  drop_na(diff)
+
+# Data fra utvalget (likelihood)
+n <- nrow(df_diff)
+data_mean <- mean(df_diff$diff)
+data_se <- sd(df_diff$diff) / sqrt(n)
+
+# Definer Prior (forventer 0 kg forskjell i snitt, med standardavvik 20 kg)
+prior_mean <- 0
+prior_sd <- 20
+
+# Beregn Posterior-fordeling (Bayes' teorem)
+post_var <- 1 / (1 / prior_sd^2 + 1 / data_se^2)
+post_sd <- sqrt(post_var)
+post_mean <- post_var * (prior_mean / prior_sd^2 + data_mean / data_se^2)
+
+# Posterior gjennomsnitt, 95 % kredibilitetsintervall og sannsynlighet > 0
+ci_95 <- qnorm(c(0.025, 0.975), mean = post_mean, sd = post_sd)
+prob_pos <- pnorm(0, mean = post_mean, sd = post_sd, lower.tail = FALSE)
+
+cat("Posterior gjennomsnitt (forskjell 3 vs 1 sett):", round(post_mean, 2), "kg\n")
+cat("95 % Kredibilitetsintervall:", round(ci_95[1], 2), "til", round(ci_95[2], 2), "kg\n")
+cat("Sannsynlighet for at 3 sett gir større økning enn 1 sett:", round(prob_pos * 100, 1), "%\n")
+```
+
+# Den bayesianske posterior-kurven sammenlignet med både det bayesianske kredibilitetsintervallet og det frekventistiske estimatet med konfidensintervall
+
+```{r}
+ggplot(df_plot, aes(x = x, y = tetthet)) +
+  # Posterior-fordelingen
+  geom_line(color = "#1f78b4", linewidth = 1.2) +
+  geom_area(data = subset(df_plot, x > 0), fill = "#1f78b4", alpha = 0.25) +
+  
+  # Referanselinje ved 0 kg forsjell mellom tre og ett sett
+  geom_vline(xintercept = 0, linetype = "dashed", color = "grey40", linewidth = 0.8) +
+  
+  # Bayesiansk estimat (7.61 kg) og 95 % kredibilitetsintervall (1.21 til 14.02 kg)
+  annotate("point", x = 7.61, y = 0.015, color = "#1f78b4", size = 3.5) +
+  geom_errorbarh(aes(xmin = 1.21, xmax = 14.02, y = 0.015), 
+                 width = 0.004, color = "#1f78b4", linewidth = 1) +
+  annotate("label", x = 7.61, y = 0.023, label = "Bayesiansk: 7,61 kg [1,21; 14,02]", 
+           color = "#1f78b4", fill = "white", label.size = 0, fontface = "bold", size = 3.6) +
+  
+  # Frekventistisk estimat (8.36 kg) og 95 % konfidensintervall (1.88 til 14.83 kg)
+  annotate("point", x = 8.36, y = 0.038, color = "#e7298a", size = 3.5) +
+  geom_errorbarh(aes(xmin = 1.88, xmax = 14.83, y = 0.038), 
+                 width = 0.004, color = "#e7298a", linewidth = 1) +
+  annotate("label", x = 8.36, y = 0.046, label = "Frekventistisk: 8,36 kg [1,88; 14,83]", 
+           color = "#e7298a", fill = "white", label.size = 0, fontface = "bold", size = 3.6) +
+  
+  # Titler og akser på figuren
+  labs(
+    title = "Forskjell i styrkeøkning mellom 3 sett og 1 sett",
+    subtitle = "Sammenligning av bayesiansk posterior-fordeling (95 % CrI)\nog frekventistisk estimat (95 % KI)",
+    x = "Forskjell i styrkeøkning (kg)",
+    y = "Sannsynlighetstetthet"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    panel.grid.minor = element_blank()
+  )
+```
+
+```{r}
+# Lagre figur på pc
+ggsave("figur1_styrke.png", width = 8, height = 5, dpi = 300)
+```
+
